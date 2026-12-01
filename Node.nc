@@ -277,8 +277,8 @@ implementation{
       }
       tempSocket.addr = TOS_NODE_ID;
       tempSocket.port = listenPort;
-      if(call Transport.bind(fd, &tempSocket) == SUCCESS &&
-         call Transport.listen(fd, 2) == SUCCESS){
+      if(call Transport.bind(fd, &tempSocket) == SOCK_OK &&
+         call Transport.listen(fd, 2) == SOCK_OK){
          call Consumer.watchListener(fd);
          dbg(GENERAL_CHANNEL, "Test server listening on node %d port %d socket %d\n",
              TOS_NODE_ID, listenPort, fd);

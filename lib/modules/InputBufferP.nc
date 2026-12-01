@@ -41,10 +41,12 @@ implementation {
   }
 
   command void InputBuffer.tick() {
+    int16_t r;
     for (i = 0; i < MAX_NUM_OF_SOCKETS; i++) {
         j = 0;
       if (buffer[i].bufferlen > 0 && buffer[i].buffpos < buffer[i].bufferlen) {
-        j=call Transport.write(buffer[i].socket, &buffer[i].buffer[buffer[i].buffpos], buffer[i].bufferlen - buffer[i].buffpos);
+        r = call Transport.write(buffer[i].socket, &buffer[i].buffer[buffer[i].buffpos], buffer[i].bufferlen - buffer[i].buffpos);
+        j = (r > 0) ? (uint32_t)r : 0; // would-block / errors: retry next tick
         buffer[i].buffpos += j;
         if (j > 0) {
           dbg(GENERAL_CHANNEL, "Wrote %d bytes to socket %d, buffpos now %d\n", j, buffer[i].socket, buffer[i].buffpos);

@@ -38,7 +38,7 @@ interface Transport{
     * @return error_t - SUCCESS if you were able to bind this socket, FAIL
     *       if you were unable to bind.
     */
-   command error_t bind(socket_t fd, socket_addr_t *addr);
+   command int8_t bind(socket_t fd, socket_addr_t *addr);      // SOCK_OK / EBADF / EINVAL / EADDRINUSE
 
    /**
     * Checks to see if there are socket connections to connect to and
@@ -53,7 +53,7 @@ interface Transport{
     *    SOCKET_WOULD_BLOCK if no completed connection is waiting,
     *    SOCKET_INVALID if fd is not a valid listener.
     */
-   command socket_t accept(socket_t fd);
+   command int8_t accept(socket_t fd);                         // fd / EBADF / EINVAL / EWOULDBLOCK
 
    /**
     * Write to the socket from a buffer. This data will eventually be
@@ -70,7 +70,7 @@ interface Transport{
     * @return uint16_t - return the amount of data you are able to write
     *    from the pass buffer. This may be shorter then bufflen
     */
-   command uint16_t write(socket_t fd, uint8_t *buff, uint16_t bufflen);
+   command int16_t write(socket_t fd, uint8_t *buff, uint16_t bufflen); // count / 0 if bufflen==0 / EBADF / EINVAL / ECONNFAIL / EWOULDBLOCK
 
    /**
     * This will pass the packet so you can handle it internally. 
@@ -97,7 +97,7 @@ interface Transport{
     * @return uint16_t - return the amount of data you are able to read
     *    from the pass buffer. This may be shorter then bufflen
     */
-   command uint16_t read(socket_t fd, uint8_t *buff, uint16_t bufflen);
+   command int16_t read(socket_t fd, uint8_t *buff, uint16_t bufflen);  // count / 0 = EOF (or bufflen==0) / EBADF / EINVAL / ECONNFAIL / EWOULDBLOCK
 
    /**
     * Attempts a connection to an address.
@@ -111,7 +111,7 @@ interface Transport{
     * @return socket_t - returns SUCCESS if you are able to attempt
     *    a connection with the fd passed, else return FAIL.
     */
-   command error_t connect(socket_t fd, socket_addr_t * addr);
+   command int8_t connect(socket_t fd, socket_addr_t * addr);  // SOCK_OK (handshake started) / EBADF / EINVAL / ENORES
 
    /**
     * Closes the socket.
@@ -122,7 +122,7 @@ interface Transport{
     * @return socket_t - returns SUCCESS if you are able to attempt
     *    a closure with the fd passed, else return FAIL.
     */
-   command error_t close(socket_t fd);
+   command int8_t close(socket_t fd);                          // SOCK_OK / EBADF
 
    /**
     * A hard close, which is not graceful. This portion is optional.
@@ -147,7 +147,10 @@ interface Transport{
     * @return error_t - returns SUCCESS if you are able change the state
     *   to listen else FAIL.
     */
-   command error_t listen(socket_t fd, uint8_t backlog);
+   command int8_t listen(socket_t fd, uint8_t backlog);        // SOCK_OK / EBADF / EINVAL
+
+   // Connection progress: SOCK_ST_CONNECTING / ESTABLISHED / FAILED, or EBADF / EINVAL
+   command int8_t status(socket_t fd);
 
    command void tick();
 

@@ -210,23 +210,25 @@ implementation{
     * @return error_t - SUCCESS if you were able to bind this socket, FAIL
     *       if you were unable to bind.
     */
-   command error_t Transport.bind(socket_t fd, socket_addr_t *addr){
+   command int8_t Transport.bind(socket_t fd, socket_addr_t *addr){
       dbg(TRANSPORT_CHANNEL, "Binding socket %d to address %d on port %d\n", fd, addr->addr, addr->port);
-      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated ||
-         sockets[fd].bound || sockets[fd].state != CLOSED){
-         return FAIL; //invalid descriptor or state
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated){
+         return SOCK_EBADF;
       }
-      if(addr->addr != TOS_NODE_ID || addr->port == ROOT_SOCKET_PORT){
-         return FAIL; //not this node's address, or reserved port
+      if(sockets[fd].bound || sockets[fd].state != CLOSED){
+         return SOCK_EINVAL; //already bound / in use
+      }
+      if(addr == NULL || addr->addr != TOS_NODE_ID || addr->port == ROOT_SOCKET_PORT){
+         return SOCK_EINVAL; //not this node's address, or reserved port
       }
       if(portInUse(addr->port)){
          dbg(TRANSPORT_CHANNEL, "Bind failed: port %d already in use\n", addr->port);
-         return FAIL; //address in use
+         return SOCK_EADDRINUSE;
       }
       sockets[fd].srcPort = addr->port;
       sockets[fd].bound = 1;
       sockets[fd].failedAttempts = 0;
-      return SUCCESS;
+      return SOCK_OK;
    }
 
    /**
@@ -241,10 +243,13 @@ implementation{
     *    a destination associated with the destination address and port.
     *    if not return a null socket.
     */
-   command socket_t Transport.accept(socket_t fd){
+   command int8_t Transport.accept(socket_t fd){
       uint8_t s;
-      if(fd >= MAX_NUM_OF_SOCKETS || sockets[fd].state != LISTEN){
-         return SOCKET_INVALID;
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated){
+         return SOCK_EBADF;
+      }
+      if(sockets[fd].state != LISTEN){
+         return SOCK_EINVAL; //not a listener
       }
       //Selection policy: lowest-numbered ready descriptor first
       for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
@@ -253,10 +258,10 @@ implementation{
             sockets[s].acceptState == ACC_READY){
             sockets[s].acceptState = ACC_ACCEPTED;
             dbg(TRANSPORT_CHANNEL, "node=%d fd=%d ACCEPT listener=%d local=%d:%d remote=%d:%d\n", TOS_NODE_ID, s, fd, TOS_NODE_ID, sockets[s].srcPort, sockets[s].dest.addr, sockets[s].dest.port);
-            return s;
+            return (int8_t)s;
          }
       }
-      return SOCKET_WOULD_BLOCK;
+      return SOCK_EWOULDBLOCK;
    }
 
    /**
@@ -274,13 +279,28 @@ implementation{
     * @return uint16_t - return the amount of data you are able to write
     *    from the pass buffer. This may be shorter then bufflen
     */
-   command uint16_t Transport.write(socket_t fd, uint8_t *buff, uint16_t bufflen){
-      if(fd >= MAX_NUM_OF_SOCKETS ||
-         sockets[fd].closeState != NO_CLOSE ||
+   command int16_t Transport.write(socket_t fd, uint8_t *buff, uint16_t bufflen){
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated){
+         return SOCK_EBADF;
+      }
+      if(sockets[fd].failed){
+         return SOCK_ECONNFAIL;
+      }
+      //Writes are rejected once close has started (either side)
+      if(sockets[fd].closeState != NO_CLOSE ||
          sockets[fd].state != ESTABLISHED){
+         return SOCK_EINVAL;
+      }
+      if(bufflen == 0){
          return 0;
       }
+      if(buff == NULL){
+         return SOCK_EINVAL;
+      }
       j = SOCKET_BUFFER_SIZE - sockets[fd].lastWritten;
+      if(j == 0){
+         return SOCK_EWOULDBLOCK; //send buffer full
+      }
       //dbg(TRANSPORT_CHANNEL, "Writing to socket %d with buffer length %d\n", fd, bufflen);
 
       if(bufflen < j){
@@ -294,7 +314,7 @@ implementation{
       //dbg(GENERAL_CHANNEL, "write: asked %d, wrote %d, lastWritten now %d\n", bufflen, j, sockets[fd].lastWritten);
       //dbg(TRANSPORT_CHANNEL, "Wrote %d bytes to socket %d, last written: %d\n", j, fd, sockets[fd].lastWritten);
       //dbg(TRANSPORT_CHANNEL, "write: asked %d, wrote %d, lastWritten now %d\n", bufflen, j, sockets[fd].lastWritten);
-      return i;
+      return (int16_t)i;
    }
 
    /**
@@ -491,7 +511,29 @@ implementation{
     * @return uint16_t - return the amount of data you are able to read
     *    from the pass buffer. This may be shorter then bufflen
     */
-   command uint16_t Transport.read(socket_t fd, uint8_t *buff, uint16_t bufflen){
+   command int16_t Transport.read(socket_t fd, uint8_t *buff, uint16_t bufflen){
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated){
+         return SOCK_EBADF;
+      }
+      if(sockets[fd].failed){
+         return SOCK_ECONNFAIL;
+      }
+      if(sockets[fd].state != ESTABLISHED){
+         return SOCK_EINVAL;
+      }
+      if(bufflen == 0){
+         return 0; //zero-length read, not EOF
+      }
+      if(buff == NULL){
+         return SOCK_EINVAL;
+      }
+      if(sockets[fd].maxRead == 0){
+         //Peer's CLOSE has arrived (both paths into AWAIT_CLOSE go through it) and nothing is left: EOF
+         if(sockets[fd].closeState == RECEIVE_CLOSE || sockets[fd].closeState == AWAIT_CLOSE){
+            return 0;
+         }
+         return SOCK_EWOULDBLOCK;
+      }
       j = bufflen;
       if(sockets[fd].maxRead < bufflen){
          j = sockets[fd].maxRead;
@@ -505,8 +547,8 @@ implementation{
       if (j > 0){
          dbg(TRANSPORT_DEBUG_CHANNEL, "Read %d bytes from socket %d, maxRead now %d, lastReceived now %d\n", j, fd, sockets[fd].maxRead, sockets[fd].lastByteRcvd);
       }
-      
-      return j;
+
+      return (int16_t)j;
    }
 
    /**
@@ -521,12 +563,16 @@ implementation{
     * @return socket_t - returns SUCCESS if you are able to attempt
     *    a connection with the fd passed, else return FAIL.
     */
-   command error_t Transport.connect(socket_t fd, socket_addr_t * addr){
+   command int8_t Transport.connect(socket_t fd, socket_addr_t * addr){
       uint16_t p;
-      dbg(TRANSPORT_CHANNEL, "Connecting to %d on port %d\n", addr->addr, addr->port);
-      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated || sockets[fd].state != CLOSED){
-         return FAIL; //invalid descriptor or state
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated){
+         return SOCK_EBADF;
       }
+      if(sockets[fd].state != CLOSED || sockets[fd].failed ||
+         addr == NULL || addr->port == ROOT_SOCKET_PORT){
+         return SOCK_EINVAL;
+      }
+      dbg(TRANSPORT_CHANNEL, "Connecting to %d on port %d\n", addr->addr, addr->port);
       //Unbound socket: pick a free ephemeral local port
       if(!sockets[fd].bound){
          for(p = EPHEMERAL_PORT_START; p < ROOT_SOCKET_PORT; p++){
@@ -536,7 +582,7 @@ implementation{
          }
          if(p >= ROOT_SOCKET_PORT){
             dbg(TRANSPORT_CHANNEL, "No free local port for socket %d\n", fd);
-            return FAIL;
+            return SOCK_ENORES;
          }
          sockets[fd].srcPort = (uint8_t)p;
          sockets[fd].bound = 1;
@@ -547,7 +593,7 @@ implementation{
       sockets[fd].recieveWindow = SOCKET_BUFFER_SIZE;
       sockets[fd].lastRecievedTime = call LocalTime.get();
       sendTCP(fd, addr, SYN, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload),0);
-      return SUCCESS;
+      return SOCK_OK; //handshake started; poll status() for the outcome
    }
 
    /**
@@ -559,13 +605,21 @@ implementation{
     * @return socket_t - returns SUCCESS if you are able to attempt
     *    a closure with the fd passed, else return FAIL.
     */
-   command error_t Transport.close(socket_t fd) {
+   command int8_t Transport.close(socket_t fd) {
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated){
+         return SOCK_EBADF;
+      }
+      //Failed or never-connected socket: nothing to tell the peer, free it now
+      if(sockets[fd].failed || sockets[fd].state == CLOSED){
+         call Transport.release(fd);
+         return SOCK_OK;
+      }
       sockets[fd].closeState = LOCAL_CLOSE;
       if(canSendClose(fd)){
          informClose(fd);
       }
-      
-      return SUCCESS;
+
+      return SOCK_OK;
    }
 
    /**
@@ -596,6 +650,7 @@ implementation{
 
       sockets[fd].srcPort = 0;
       sockets[fd].bound = 0;
+      sockets[fd].failed = 0;
       sockets[fd].allocated = 0;
       sockets[fd].listenerFd = NO_LISTENER;
       sockets[fd].acceptState = ACC_NONE;
@@ -615,10 +670,13 @@ implementation{
     * @return error_t - returns SUCCESS if you are able change the state 
     *   to listen else FAIL.
     */
-   command error_t Transport.listen(socket_t fd, uint8_t backlog){
+   command int8_t Transport.listen(socket_t fd, uint8_t backlog){
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated){
+         return SOCK_EBADF;
+      }
       //Must be a bound, otherwise idle socket
-      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated || !sockets[fd].bound || sockets[fd].state != CLOSED){
-         return FAIL;
+      if(!sockets[fd].bound || sockets[fd].state != CLOSED || sockets[fd].failed){
+         return SOCK_EINVAL;
       }
       if(backlog == 0){
          backlog = 1;
@@ -630,7 +688,23 @@ implementation{
       sockets[fd].listenerFd = NO_LISTENER;
       sockets[fd].acceptState = ACC_NONE;
       sockets[fd].state = LISTEN;
-      return SUCCESS;
+      return SOCK_OK;
+   }
+
+   command int8_t Transport.status(socket_t fd){
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated){
+         return SOCK_EBADF;
+      }
+      if(sockets[fd].failed){
+         return SOCK_ST_FAILED;
+      }
+      if(sockets[fd].state == SYN_SENT || sockets[fd].state == SYN_RCVD){
+         return SOCK_ST_CONNECTING;
+      }
+      if(sockets[fd].state == ESTABLISHED){
+         return SOCK_ST_ESTABLISHED;
+      }
+      return SOCK_EINVAL; //listener or unconnected socket
    }
 
    command void Transport.printSocket(socket_t fd){
@@ -644,9 +718,11 @@ implementation{
       for (i = 0; i < MAX_NUM_OF_SOCKETS; i++){
          if(sockets[i].state == SYN_SENT){
             if (sockets[i].failedAttempts > SOCKET_MAX_ATTEMPTS){
-               dbg(TRANSPORT_CHANNEL, "No response from %d on port %d, closing socket\n", sockets[i].dest.addr, sockets[i].dest.port);
-               call Transport.release(i);
-            } else 
+               //Keep the descriptor so the app sees FAILED; close() frees it
+               dbg(TRANSPORT_CHANNEL, "node=%d fd=%d CONNECT_FAILED remote=%d:%d\n", TOS_NODE_ID, i, sockets[i].dest.addr, sockets[i].dest.port);
+               sockets[i].state = CLOSED;
+               sockets[i].failed = 1;
+            } else
             if(call LocalTime.get() - sockets[i].lastRecievedTime > SOCKET_RESEND){
                dbg(TRANSPORT_CHANNEL, "No response from %d on port %d, resending SYN\n", sockets[i].dest.addr, sockets[i].dest.port);
                sendTCP(i, &(sockets[i].dest), SYN, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload),0);

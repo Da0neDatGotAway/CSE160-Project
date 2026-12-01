@@ -358,8 +358,9 @@ def cleanup():
         raise AssertionError("unavailable peer did not report a no-route failure\n%s" % log)
     if "resending SYN" not in log:
         raise AssertionError("unavailable peer did not exhibit bounded SYN retry behavior\n%s" % log)
-    if "Released socket" not in log:
-        raise AssertionError("unreachable-peer socket was not released after retries\n%s" % log)
+    # Failed connects are kept (status FAILED) until the app closes them, so check the failure report
+    if "CONNECT_FAILED" not in log:
+        raise AssertionError("unreachable-peer socket was not marked failed after retries\n%s" % log)
     print "PASS cleanup: unreachable peer retry, failure report, socket release"
 
 

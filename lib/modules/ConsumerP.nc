@@ -28,15 +28,15 @@ implementation {
     void acceptWatched() {
         uint8_t lfd;
         uint8_t tries;
-        socket_t fd;
+        int8_t fd;
         for (lfd = 0; lfd < MAX_NUM_OF_SOCKETS; lfd++) {
             if (!watched[lfd]) {
                 continue;
             }
             for (tries = 0; tries < MAX_NUM_OF_SOCKETS; tries++) {
                 fd = call Transport.accept(lfd);
-                if (fd >= MAX_NUM_OF_SOCKETS) {
-                    break; // SOCKET_WOULD_BLOCK or SOCKET_INVALID
+                if (fd < 0) {
+                    break; // SOCK_EWOULDBLOCK or an error
                 }
                 owned[fd] = 1;
                 paused[fd] = 0;
@@ -79,6 +79,7 @@ implementation {
     }
 
     command void Consumer.tick() {
+        int16_t r;
         acceptWatched();
         //read from the transport buffer and store it in the buffer
         for (i = 0; i < MAX_NUM_OF_SOCKETS; i++) {
@@ -89,7 +90,11 @@ implementation {
             if (buffer[i].buffpos >= BUFFER_SIZE) {
                 continue;
             }
-            j = call Transport.read(i, (uint8_t*)&(buffer[i].buffer[buffer[i].buffpos]), BUFFER_SIZE - buffer[i].buffpos);
+            r = call Transport.read(i, (uint8_t*)&(buffer[i].buffer[buffer[i].buffpos]), BUFFER_SIZE - buffer[i].buffpos);
+            if (r <= 0) {
+                continue; // would-block, EOF, or error: nothing to add
+            }
+            j = (uint32_t)r;
             buffer[i].buffpos += j;
             buffer[i].bufferlen = buffer[i].buffpos;
             if (buffer[i].buffpos < BUFFER_SIZE) {
