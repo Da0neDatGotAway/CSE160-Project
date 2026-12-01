@@ -117,12 +117,43 @@ implementation{
     *    a socket then return a NULL socket_t.
     */
    command socket_t Transport.socket(){
-      for(i = 0; i < MAX_NUM_OF_SOCKETS; i++){
-         if(sockets[i].state == CLOSED){
-            return (uint8_t)i;
+      uint8_t s;
+      for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
+         if(!sockets[s].allocated && sockets[s].state == CLOSED){
+            sockets[s].allocated = 1;
+            sockets[s].listenerFd = NO_LISTENER;
+            sockets[s].acceptState = ACC_NONE;
+            return s;
          }
       }
-      return MAX_NUM_OF_SOCKETS;
+      return SOCKET_INVALID;
+   }
+
+   //Server side of the handshake is done: the connection becomes acceptable.
+   //Only HANDSHAKING -> READY, so a repeated ACK can't re-queue an accepted socket.
+   void finishHandshake(socket_t fd){
+      if(sockets[fd].state == SYN_RCVD){
+         sockets[fd].state = ESTABLISHED;
+         sockets[fd].failedAttempts = 0;
+         dbg(TRANSPORT_CHANNEL, "Socket %d: SYN_RCVD -> ESTABLISHED with %d on port %d\n", fd, sockets[fd].dest.addr, sockets[fd].dest.port);
+      }
+      if(sockets[fd].acceptState == ACC_HANDSHAKING){
+         sockets[fd].acceptState = ACC_READY;
+         dbg(TRANSPORT_CHANNEL, "Socket %d ready to accept on listener %d\n", fd, sockets[fd].listenerFd);
+      }
+   }
+
+   //Connections owned by a listener that still count against its backlog
+   uint8_t pendingForListener(socket_t listener){
+      uint8_t s;
+      uint8_t count = 0;
+      for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
+         if(sockets[s].allocated && sockets[s].listenerFd == listener &&
+            (sockets[s].acceptState == ACC_HANDSHAKING || sockets[s].acceptState == ACC_READY)){
+            count++;
+         }
+      }
+      return count;
    }
 
    /**
@@ -143,6 +174,7 @@ implementation{
          return FAIL;
       }
       //TODO: fail if already in use / not closed
+      sockets[fd].allocated = 1;
       sockets[fd].dest = *addr;
       sockets[fd].failedAttempts = 0;
       return SUCCESS;
@@ -161,7 +193,21 @@ implementation{
     *    if not return a null socket.
     */
    command socket_t Transport.accept(socket_t fd){
-      return 0;
+      uint8_t s;
+      if(fd >= MAX_NUM_OF_SOCKETS || sockets[fd].state != LISTEN){
+         return SOCKET_INVALID;
+      }
+      //Selection policy: lowest-numbered ready descriptor first
+      for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
+         if(sockets[s].allocated &&
+            sockets[s].listenerFd == fd &&
+            sockets[s].acceptState == ACC_READY){
+            sockets[s].acceptState = ACC_ACCEPTED;
+            dbg(TRANSPORT_CHANNEL, "node=%d fd=%d ACCEPT listener=%d remote=%d:%d\n", TOS_NODE_ID, s, fd, sockets[s].dest.addr, sockets[s].dest.port);
+            return s;
+         }
+      }
+      return SOCKET_WOULD_BLOCK;
    }
 
    /**
@@ -211,6 +257,12 @@ implementation{
     *    packet or FAIL if there are errors.
     */
    command error_t Transport.receive(pack* package){
+      uint8_t s;
+      uint8_t lfd;
+      if(package->payload[1] >= MAX_NUM_OF_SOCKETS){
+         dbg(TRANSPORT_CHANNEL, "Dropping TCP packet for out-of-range port %d from %d\n", package->payload[1], package->src);
+         return FAIL;
+      }
       sockets[package->payload[1]].recieveWindow = package->payload[4];
       if(sockets[package->payload[1]].recieveWindow == 0){
          sockets[package->payload[1]].recieveWindow = DATA_SIZE;
@@ -219,41 +271,79 @@ implementation{
       //dbg(TRANSPORT_CHANNEL, "Current Receive Window: %d\n", sockets[package->payload[1]].recieveWindow);
       switch(package->payload[2]){
          case SYN:
+            lfd = package->payload[1];
+            if(sockets[lfd].state != LISTEN){
+               dbg(TRANSPORT_CHANNEL, "SYN from %d on port %d for port %d with no listener, dropping\n", package->src, package->payload[0], lfd);
+               return FAIL;
+            }
             dbg(TRANSPORT_CHANNEL, "Received SYN from %d on port %d\n", package->src, package->payload[0]);
 
-               i = call Transport.socket();
-               if(i == MAX_NUM_OF_SOCKETS){
-                  dbg(TRANSPORT_CHANNEL, "No available sockets to accept connection from %d on port %d\n", package->src, package->payload[0]);
-                  return FAIL;
+            //Duplicate SYN: match the existing record by endpoint tuple instead of allocating another
+            for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
+               if(sockets[s].allocated &&
+                  sockets[s].listenerFd == lfd &&
+                  sockets[s].acceptState != ACC_NONE &&
+                  sockets[s].dest.addr == package->src &&
+                  sockets[s].dest.port == package->payload[0]){
+                  if(sockets[s].state == SYN_RCVD){
+                     dbg(TRANSPORT_CHANNEL, "Duplicate SYN from %d on port %d, resending SYN_ACK from socket %d\n", package->src, package->payload[0], s);
+                     sendTCP(s, &(sockets[s].dest), SYN_ACK, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload), 0);
+                  }
+                  return SUCCESS;
                }
-               destAddr.addr = package->src;
-               destAddr.port = package->payload[0];
-               call Transport.bind(i, &destAddr);
-               
-            
-            sockets[i].state = SYN_RCVD;
-            sockets[i].failedAttempts = 0;
-            sendTCP((uint8_t)i, &(sockets[i].dest), SYN_ACK, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload),0);
+            }
+
+            //Bounded backlog: handshaking + ready-to-accept connections for this listener
+            if(pendingForListener(lfd) >= sockets[lfd].backlog){
+               dbg(TRANSPORT_CHANNEL, "Listener %d backlog full (%d), dropping SYN from %d on port %d\n", lfd, sockets[lfd].backlog, package->src, package->payload[0]);
+               return FAIL;
+            }
+
+            s = call Transport.socket();
+            if(s == SOCKET_INVALID){
+               dbg(TRANSPORT_CHANNEL, "No available sockets to accept connection from %d on port %d\n", package->src, package->payload[0]);
+               return FAIL;
+            }
+            sockets[s].dest.addr = package->src;
+            sockets[s].dest.port = package->payload[0];
+            sockets[s].listenerFd = lfd;
+            sockets[s].acceptState = ACC_HANDSHAKING;
+            sockets[s].state = SYN_RCVD;
+            sockets[s].failedAttempts = 0;
+            sockets[s].lastRecievedTime = call LocalTime.get();
+            sendTCP(s, &(sockets[s].dest), SYN_ACK, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload), 0);
             break;
          case SYN_ACK:
             dbg(TRANSPORT_CHANNEL, "Received SYN_ACK from %d on port %d\n", package->src, package->payload[0]);
-            i = package->payload[1];
-            sockets[i].state = ESTABLISHED;
-            sockets[i].dest.port = package->payload[0];
+            s = package->payload[1];
+            if(sockets[s].state == SYN_SENT && sockets[s].dest.addr == package->src){
+               sockets[s].state = ESTABLISHED;
+               sockets[s].dest.port = package->payload[0];
+               sockets[s].failedAttempts = 0;
+               sockets[s].lastRecievedTime = call LocalTime.get();
+            }
+            //Final handshake ACK (also re-sent if the SYN_ACK is retransmitted because our ACK was lost)
+            if(sockets[s].state == ESTABLISHED &&
+               sockets[s].dest.addr == package->src &&
+               sockets[s].dest.port == package->payload[0]){
+               dbg(TRANSPORT_CHANNEL, "Sending handshake ACK to %d on port %d\n", package->src, package->payload[0]);
+               sendTCPData(s, getSendSequence(s, 0), (uint8_t*)&(sendPack.payload), 0);
+            }
             break;
          //case ACK:
          case DATA:
             //We use l here because a bunch of functions use i as a temp variable :P
             //This is because I am still not as familiar as I would like to be with nesC
             l = package->payload[1];
+            //Any DATA/ACK from the peer while in SYN_RCVD means it got our SYN_ACK: handshake done
+            if(sockets[l].state == SYN_RCVD &&
+               sockets[l].dest.addr == package->src &&
+               sockets[l].dest.port == package->payload[0]){
+               finishHandshake(l);
+            }
             signedI = isAckNew(l, package->payload[5]);
             sockets[l].recieveWindow = package->payload[4];
             if(signedI > 0){
-               //Finish the handshake
-               if(sockets[l].state == SYN_RCVD){
-                  sockets[l].state = ESTABLISHED;
-                  dbg(TRANSPORT_CHANNEL, "State changed from SYN_RCVD to ESTABLISHED communicating with %d on port %d", package->src, package->payload[0]);
-               }
                sockets[l].lastAck = package->payload[5];
                if(signedI > sockets[l].lastWritten){
                   signedI = sockets[l].lastWritten;
@@ -284,12 +374,6 @@ implementation{
 
                   if(package->payload[6] < j){
                      j = package->payload[6];
-                  }
-
-                  dbg(TRANSPORT_CHANNEL, "SOCKET STATE: %d\n", sockets[l].state);
-                  if(sockets[l].state == SYN_RCVD){
-                     sockets[l].state = ESTABLISHED;
-                     dbg(TRANSPORT_CHANNEL, "State changed from SYN_RCVD to ESTABLISHED communicating with %d on port %d\n", package->src, package->payload[0]);
                   }
 
                   for(i = 0; i < j; i++){
@@ -448,6 +532,12 @@ implementation{
       sockets[fd].lastRecievedTime = 0;
 
       sockets[fd].closeState = 0;
+      sockets[fd].failedAttempts = 0;
+
+      sockets[fd].allocated = 0;
+      sockets[fd].listenerFd = NO_LISTENER;
+      sockets[fd].acceptState = ACC_NONE;
+      sockets[fd].backlog = 0;
 
       dbg(TRANSPORT_CHANNEL, "Released socket %d\n", fd);
 
@@ -463,7 +553,20 @@ implementation{
     * @return error_t - returns SUCCESS if you are able change the state 
     *   to listen else FAIL.
     */
-   command error_t Transport.listen(socket_t fd){
+   command error_t Transport.listen(socket_t fd, uint8_t backlog){
+      //Must be a bound, otherwise idle socket
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated || sockets[fd].state != CLOSED){
+         return FAIL;
+      }
+      if(backlog == 0){
+         backlog = 1;
+      }
+      if(backlog > MAX_BACKLOG){
+         backlog = MAX_BACKLOG;
+      }
+      sockets[fd].backlog = backlog;
+      sockets[fd].listenerFd = NO_LISTENER;
+      sockets[fd].acceptState = ACC_NONE;
       sockets[fd].state = LISTEN;
       return SUCCESS;
    }
@@ -482,6 +585,19 @@ implementation{
             if(call LocalTime.get() - sockets[i].lastRecievedTime > SOCKET_RESEND){
                dbg(TRANSPORT_CHANNEL, "No response from %d on port %d, resending SYN\n", sockets[i].dest.addr, sockets[i].dest.port);
                sendTCP(i, &(sockets[i].dest), SYN, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload),0);
+               sockets[i].lastRecievedTime = call LocalTime.get();
+               sockets[i].failedAttempts++;
+            }
+         }
+         else if(sockets[i].state == SYN_RCVD){
+            //Our SYN_ACK or the client's final ACK was lost: resend SYN_ACK, give up after max attempts
+            if (sockets[i].failedAttempts > SOCKET_MAX_ATTEMPTS){
+               dbg(TRANSPORT_CHANNEL, "Handshake with %d on port %d timed out, releasing socket %d\n", sockets[i].dest.addr, sockets[i].dest.port, i);
+               call Transport.release(i);
+            } else
+            if(call LocalTime.get() - sockets[i].lastRecievedTime > SOCKET_RESEND){
+               dbg(TRANSPORT_CHANNEL, "No handshake ACK from %d on port %d, resending SYN_ACK\n", sockets[i].dest.addr, sockets[i].dest.port);
+               sendTCP(i, &(sockets[i].dest), SYN_ACK, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload), 0);
                sockets[i].lastRecievedTime = call LocalTime.get();
                sockets[i].failedAttempts++;
             }

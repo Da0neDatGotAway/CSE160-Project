@@ -279,7 +279,7 @@ implementation{
       tempSocket.addr = TOS_NODE_ID;
       tempSocket.port = listenPort;
       if(call Transport.bind(fd, &tempSocket) == SUCCESS){
-         call Transport.listen(fd);
+         call Transport.listen(fd, 2);
          dbg(GENERAL_CHANNEL, "Test server listening on node %d port %d socket %d\n",
              TOS_NODE_ID, listenPort, fd);
       }

@@ -50,7 +50,8 @@ interface Transport{
     * @return socket_t - returns a new socket if the connection is
     *    accepted. this socket is a copy of the server socket but with
     *    a destination associated with the destination address and port.
-    *    if not return a null socket.
+    *    SOCKET_WOULD_BLOCK if no completed connection is waiting,
+    *    SOCKET_INVALID if fd is not a valid listener.
     */
    command socket_t accept(socket_t fd);
 
@@ -139,11 +140,14 @@ interface Transport{
     * @param
     *    socket_t fd: file descriptor that is associated with the socket
     *       that you are hard closing. 
+    * @param
+    *    uint8_t backlog: max connections that may be handshaking or
+    *       waiting for accept at once (clamped to 1..MAX_BACKLOG).
     * @side Server
-    * @return error_t - returns SUCCESS if you are able change the state 
+    * @return error_t - returns SUCCESS if you are able change the state
     *   to listen else FAIL.
     */
-   command error_t listen(socket_t fd);
+   command error_t listen(socket_t fd, uint8_t backlog);
 
    command void tick();
 

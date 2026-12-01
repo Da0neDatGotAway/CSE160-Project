@@ -11,6 +11,22 @@ enum{
     DATA_SIZE = 13,
 };
 
+// Special socket_t results (never valid descriptors).
+enum{
+    SOCKET_INVALID = MAX_NUM_OF_SOCKETS,         // invalid fd / not a listener / table full
+    SOCKET_WOULD_BLOCK = MAX_NUM_OF_SOCKETS + 1, // accept: nothing ready yet, retry later
+    NO_LISTENER = 255,                           // listenerFd value for sockets not created by a listener
+    MAX_BACKLOG = MAX_NUM_OF_SOCKETS - 1,        // listener itself takes one slot
+};
+
+// Socket-layer acceptance bookkeeping, separate from transport state.
+enum accept_state{
+    ACC_NONE = 0,        // not an incoming connection (client socket or listener)
+    ACC_HANDSHAKING = 1, // SYN received, handshake not complete; not returnable by accept
+    ACC_READY = 2,       // handshake complete, waiting for the application to accept
+    ACC_ACCEPTED = 3,    // already returned by accept
+};
+
 enum flag{
     SYN = 1,
     SYN_ACK = 2,
@@ -72,6 +88,12 @@ typedef struct socket_store_t{
 
     //It would be cool if this was a socket_state, but since everything relies on established state and multi state isn't a thing this is the best we got for now
     uint8_t closeState;
+
+    // Socket-layer bookkeeping
+    uint8_t allocated;   // descriptor handed out by socket()/bind() or created for an incoming SYN
+    uint8_t listenerFd;  // listener that owns this incoming connection, or NO_LISTENER
+    uint8_t acceptState; // enum accept_state
+    uint8_t backlog;     // listeners only: max connections handshaking + waiting for accept
 }socket_store_t;
 
 #endif
