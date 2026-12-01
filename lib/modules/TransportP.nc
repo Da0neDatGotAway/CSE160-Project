@@ -55,11 +55,12 @@ implementation{
    }
 
    //ack or seq of 0 is a bug. That means none for us.
-   error_t sendTCP(socket_port_t src, socket_addr_t* dest, uint8_t flag, uint8_t seq, uint8_t recieve_window, uint8_t ack, uint8_t* data, uint8_t data_len){
+   //fd is the local socket; its bound srcPort goes on the wire as the source port
+   error_t sendTCP(socket_t fd, socket_addr_t* dest, uint8_t flag, uint8_t seq, uint8_t recieve_window, uint8_t ack, uint8_t* data, uint8_t data_len){
       uint32_t iTemp = 0;
       bestRouteToNeighbor tempRoute;
       memset(sendPack.payload, 0, PACKET_MAX_PAYLOAD_SIZE);
-      sendPack.payload[0] = (uint8_t)src;
+      sendPack.payload[0] = sockets[fd].srcPort;
       sendPack.payload[1] = (uint8_t)(dest->port);
       sendPack.payload[2] = flag;
       sendPack.payload[3] = seq;
@@ -91,7 +92,7 @@ implementation{
    }
 
    error_t sendTCPData(socket_t fd, uint8_t seq, uint8_t* data, uint8_t data_len){
-      dbg(TRANSPORT_DEBUG_CHANNEL, "sending data from port %d with seq %d and ack %d\n", fd, seq, sockets[fd].lastAck);
+      dbg(TRANSPORT_DEBUG_CHANNEL, "sending data from fd %d port %d with seq %d and ack %d\n", fd, sockets[fd].srcPort, seq, sockets[fd].lastAck);
       return sendTCP(fd, &(sockets[fd].dest), DATA, seq, SOCKET_BUFFER_SIZE - sockets[fd].maxRead, sockets[fd].lastByteRcvd, data, data_len);
    }
 
@@ -143,6 +144,47 @@ implementation{
       }
    }
 
+   //Connection lookup by endpoint tuple. Local node is implicit (packet was addressed to us).
+   //srcNode/srcPort are the remote end (packet src, payload[0]); dstPort is our port (payload[1]).
+   socket_t findSocket(uint16_t srcNode, uint8_t srcPort, uint8_t dstPort){
+      uint8_t s;
+      for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
+         if(sockets[s].allocated && sockets[s].bound &&
+            (sockets[s].state == SYN_SENT || sockets[s].state == SYN_RCVD || sockets[s].state == ESTABLISHED) &&
+            sockets[s].srcPort == dstPort &&
+            sockets[s].dest.addr == srcNode &&
+            sockets[s].dest.port == srcPort){
+            return s;
+         }
+      }
+      return SOCKET_INVALID;
+   }
+
+   //Only used for a SYN with no existing connection record
+   socket_t findListener(uint8_t port){
+      uint8_t s;
+      for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
+         if(sockets[s].allocated && sockets[s].state == LISTEN && sockets[s].srcPort == port){
+            return s;
+         }
+      }
+      return SOCKET_INVALID;
+   }
+
+   //A port is taken by any bound socket that wasn't created by accept
+   //(accepted sockets intentionally share their listener's port)
+   bool portInUse(uint8_t port){
+      uint8_t s;
+      for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
+         if(sockets[s].allocated && sockets[s].bound &&
+            sockets[s].acceptState == ACC_NONE &&
+            sockets[s].srcPort == port){
+            return TRUE;
+         }
+      }
+      return FALSE;
+   }
+
    //Connections owned by a listener that still count against its backlog
    uint8_t pendingForListener(socket_t listener){
       uint8_t s;
@@ -170,12 +212,19 @@ implementation{
     */
    command error_t Transport.bind(socket_t fd, socket_addr_t *addr){
       dbg(TRANSPORT_CHANNEL, "Binding socket %d to address %d on port %d\n", fd, addr->addr, addr->port);
-      if(fd >= MAX_NUM_OF_SOCKETS){
-         return FAIL;
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated ||
+         sockets[fd].bound || sockets[fd].state != CLOSED){
+         return FAIL; //invalid descriptor or state
       }
-      //TODO: fail if already in use / not closed
-      sockets[fd].allocated = 1;
-      sockets[fd].dest = *addr;
+      if(addr->addr != TOS_NODE_ID || addr->port == ROOT_SOCKET_PORT){
+         return FAIL; //not this node's address, or reserved port
+      }
+      if(portInUse(addr->port)){
+         dbg(TRANSPORT_CHANNEL, "Bind failed: port %d already in use\n", addr->port);
+         return FAIL; //address in use
+      }
+      sockets[fd].srcPort = addr->port;
+      sockets[fd].bound = 1;
       sockets[fd].failedAttempts = 0;
       return SUCCESS;
    }
@@ -203,7 +252,7 @@ implementation{
             sockets[s].listenerFd == fd &&
             sockets[s].acceptState == ACC_READY){
             sockets[s].acceptState = ACC_ACCEPTED;
-            dbg(TRANSPORT_CHANNEL, "node=%d fd=%d ACCEPT listener=%d remote=%d:%d\n", TOS_NODE_ID, s, fd, sockets[s].dest.addr, sockets[s].dest.port);
+            dbg(TRANSPORT_CHANNEL, "node=%d fd=%d ACCEPT listener=%d local=%d:%d remote=%d:%d\n", TOS_NODE_ID, s, fd, TOS_NODE_ID, sockets[s].srcPort, sockets[s].dest.addr, sockets[s].dest.port);
             return s;
          }
       }
@@ -259,39 +308,36 @@ implementation{
    command error_t Transport.receive(pack* package){
       uint8_t s;
       uint8_t lfd;
-      if(package->payload[1] >= MAX_NUM_OF_SOCKETS){
-         dbg(TRANSPORT_CHANNEL, "Dropping TCP packet for out-of-range port %d from %d\n", package->payload[1], package->src);
+      //Demultiplex by full tuple: (remote node, remote port, local port)
+      s = findSocket(package->src, package->payload[0], package->payload[1]);
+      if(s == SOCKET_INVALID && package->payload[2] != SYN){
+         dbg(TRANSPORT_DEBUG_CHANNEL, "No connection for %d:%d -> port %d (flag %d), dropping\n", package->src, package->payload[0], package->payload[1], package->payload[2]);
          return FAIL;
       }
-      sockets[package->payload[1]].recieveWindow = package->payload[4];
-      if(sockets[package->payload[1]].recieveWindow == 0){
-         sockets[package->payload[1]].recieveWindow = DATA_SIZE;
+      if(s != SOCKET_INVALID){
+         sockets[s].recieveWindow = package->payload[4];
+         if(sockets[s].recieveWindow == 0){
+            sockets[s].recieveWindow = DATA_SIZE;
+         }
       }
       //dbg(TRANSPORT_CHANNEL, "Received TCP packet from %d with port: %d and dest: %d and seq: %d\n", package->src, package->payload[0], package->payload[1], package->payload[3]);
-      //dbg(TRANSPORT_CHANNEL, "Current Receive Window: %d\n", sockets[package->payload[1]].recieveWindow);
       switch(package->payload[2]){
          case SYN:
-            lfd = package->payload[1];
-            if(sockets[lfd].state != LISTEN){
-               dbg(TRANSPORT_CHANNEL, "SYN from %d on port %d for port %d with no listener, dropping\n", package->src, package->payload[0], lfd);
+            //Duplicate SYN: already have a record for this tuple, don't allocate another
+            if(s != SOCKET_INVALID){
+               if(sockets[s].state == SYN_RCVD){
+                  dbg(TRANSPORT_CHANNEL, "Duplicate SYN from %d on port %d, resending SYN_ACK from socket %d\n", package->src, package->payload[0], s);
+                  sendTCP(s, &(sockets[s].dest), SYN_ACK, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload), 0);
+               }
+               return SUCCESS;
+            }
+            //New connection request: match a listener by local port only
+            lfd = findListener(package->payload[1]);
+            if(lfd == SOCKET_INVALID){
+               dbg(TRANSPORT_CHANNEL, "SYN from %d on port %d for port %d with no listener, dropping\n", package->src, package->payload[0], package->payload[1]);
                return FAIL;
             }
             dbg(TRANSPORT_CHANNEL, "Received SYN from %d on port %d\n", package->src, package->payload[0]);
-
-            //Duplicate SYN: match the existing record by endpoint tuple instead of allocating another
-            for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
-               if(sockets[s].allocated &&
-                  sockets[s].listenerFd == lfd &&
-                  sockets[s].acceptState != ACC_NONE &&
-                  sockets[s].dest.addr == package->src &&
-                  sockets[s].dest.port == package->payload[0]){
-                  if(sockets[s].state == SYN_RCVD){
-                     dbg(TRANSPORT_CHANNEL, "Duplicate SYN from %d on port %d, resending SYN_ACK from socket %d\n", package->src, package->payload[0], s);
-                     sendTCP(s, &(sockets[s].dest), SYN_ACK, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload), 0);
-                  }
-                  return SUCCESS;
-               }
-            }
 
             //Bounded backlog: handshaking + ready-to-accept connections for this listener
             if(pendingForListener(lfd) >= sockets[lfd].backlog){
@@ -306,6 +352,9 @@ implementation{
             }
             sockets[s].dest.addr = package->src;
             sockets[s].dest.port = package->payload[0];
+            //Accepted socket inherits the listener's local port (not a new port)
+            sockets[s].srcPort = sockets[lfd].srcPort;
+            sockets[s].bound = 1;
             sockets[s].listenerFd = lfd;
             sockets[s].acceptState = ACC_HANDSHAKING;
             sockets[s].state = SYN_RCVD;
@@ -315,17 +364,14 @@ implementation{
             break;
          case SYN_ACK:
             dbg(TRANSPORT_CHANNEL, "Received SYN_ACK from %d on port %d\n", package->src, package->payload[0]);
-            s = package->payload[1];
-            if(sockets[s].state == SYN_SENT && sockets[s].dest.addr == package->src){
+            if(sockets[s].state == SYN_SENT){
                sockets[s].state = ESTABLISHED;
-               sockets[s].dest.port = package->payload[0];
                sockets[s].failedAttempts = 0;
                sockets[s].lastRecievedTime = call LocalTime.get();
+               dbg(TRANSPORT_CHANNEL, "node=%d fd=%d CONNECTED local=%d:%d remote=%d:%d\n", TOS_NODE_ID, s, TOS_NODE_ID, sockets[s].srcPort, sockets[s].dest.addr, sockets[s].dest.port);
             }
             //Final handshake ACK (also re-sent if the SYN_ACK is retransmitted because our ACK was lost)
-            if(sockets[s].state == ESTABLISHED &&
-               sockets[s].dest.addr == package->src &&
-               sockets[s].dest.port == package->payload[0]){
+            if(sockets[s].state == ESTABLISHED){
                dbg(TRANSPORT_CHANNEL, "Sending handshake ACK to %d on port %d\n", package->src, package->payload[0]);
                sendTCPData(s, getSendSequence(s, 0), (uint8_t*)&(sendPack.payload), 0);
             }
@@ -334,11 +380,9 @@ implementation{
          case DATA:
             //We use l here because a bunch of functions use i as a temp variable :P
             //This is because I am still not as familiar as I would like to be with nesC
-            l = package->payload[1];
+            l = s;
             //Any DATA/ACK from the peer while in SYN_RCVD means it got our SYN_ACK: handshake done
-            if(sockets[l].state == SYN_RCVD &&
-               sockets[l].dest.addr == package->src &&
-               sockets[l].dest.port == package->payload[0]){
+            if(sockets[l].state == SYN_RCVD){
                finishHandshake(l);
             }
             signedI = isAckNew(l, package->payload[5]);
@@ -357,7 +401,7 @@ implementation{
                shrinkList((uint8_t)signedI, (uint8_t*)(&(sockets[l].sendBuff[0])), SOCKET_BUFFER_SIZE);
                sockets[l].lastRecievedTime = call LocalTime.get();
                dbg(TRANSPORT_CHANNEL, "Received ACK %d from %d on port %d, seq %d\n", package->payload[5], package->src, package->payload[0], package->payload[3]);
-               sockets[i].failedAttempts = 0;
+               sockets[l].failedAttempts = 0;
                //Handles sending the close once our write buffer is empty
                if(canSendClose(l)){
                   informClose(l);
@@ -390,7 +434,7 @@ implementation{
                      dbg(TRANSPORT_CHANNEL, "Sending ACK %d to %d on port %d\n", sockets[l].lastByteRcvd, package->src, package->payload[0]);
                      sendTCPData(l, getSendSequence(l, 0), (uint8_t*)&(payload[8]), 0);
                   }
-                  sockets[i].failedAttempts = 0;
+                  sockets[l].failedAttempts = 0;
                   dbg(TRANSPORT_CHANNEL, "Byte seq num %d read from connection to %d on port %d, read buffer size: %d\n", package->payload[3], package->src, package->payload[0], sockets[l].maxRead);
                }else{
                   dbg(TRANSPORT_DEBUG_CHANNEL, "Received skipped SQN %d. Expected %d, from %d on port %d\n", package->payload[3], sockets[l].lastByteRcvd, package->src, package->payload[0]);
@@ -408,7 +452,7 @@ implementation{
             }
             break;
          case CLOSE:
-            l = package->payload[1];
+            l = s;
             if(sockets[l].state == ESTABLISHED){
                dbg(TRANSPORT_CHANNEL, "Sokcet %d recieved close\n", l);
                if(sockets[l].closeState == LOCAL_CLOSE){
@@ -478,16 +522,32 @@ implementation{
     *    a connection with the fd passed, else return FAIL.
     */
    command error_t Transport.connect(socket_t fd, socket_addr_t * addr){
+      uint16_t p;
       dbg(TRANSPORT_CHANNEL, "Connecting to %d on port %d\n", addr->addr, addr->port);
-      if(call Transport.bind(fd, addr) == SUCCESS){
-         sendTCP(fd, addr, SYN, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload),0);
-         sockets[fd].state = SYN_SENT;
-         sockets[fd].recieveWindow = SOCKET_BUFFER_SIZE;
-         sockets[fd].lastRecievedTime = call LocalTime.get();
-         return SUCCESS;
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated || sockets[fd].state != CLOSED){
+         return FAIL; //invalid descriptor or state
       }
-      dbg(TRANSPORT_CHANNEL, "Failed to bind socket %d to address %d on port %d\n", fd, addr->addr, addr->port);
-      return FAIL;
+      //Unbound socket: pick a free ephemeral local port
+      if(!sockets[fd].bound){
+         for(p = EPHEMERAL_PORT_START; p < ROOT_SOCKET_PORT; p++){
+            if(!portInUse((uint8_t)p)){
+               break;
+            }
+         }
+         if(p >= ROOT_SOCKET_PORT){
+            dbg(TRANSPORT_CHANNEL, "No free local port for socket %d\n", fd);
+            return FAIL;
+         }
+         sockets[fd].srcPort = (uint8_t)p;
+         sockets[fd].bound = 1;
+      }
+      sockets[fd].dest = *addr;
+      sockets[fd].state = SYN_SENT;
+      sockets[fd].failedAttempts = 0;
+      sockets[fd].recieveWindow = SOCKET_BUFFER_SIZE;
+      sockets[fd].lastRecievedTime = call LocalTime.get();
+      sendTCP(fd, addr, SYN, 1, SOCKET_BUFFER_SIZE, 0, (uint8_t*)&(sendPack.payload),0);
+      return SUCCESS;
    }
 
    /**
@@ -534,6 +594,8 @@ implementation{
       sockets[fd].closeState = 0;
       sockets[fd].failedAttempts = 0;
 
+      sockets[fd].srcPort = 0;
+      sockets[fd].bound = 0;
       sockets[fd].allocated = 0;
       sockets[fd].listenerFd = NO_LISTENER;
       sockets[fd].acceptState = ACC_NONE;
@@ -555,7 +617,7 @@ implementation{
     */
    command error_t Transport.listen(socket_t fd, uint8_t backlog){
       //Must be a bound, otherwise idle socket
-      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated || sockets[fd].state != CLOSED){
+      if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated || !sockets[fd].bound || sockets[fd].state != CLOSED){
          return FAIL;
       }
       if(backlog == 0){
@@ -572,7 +634,10 @@ implementation{
    }
 
    command void Transport.printSocket(socket_t fd){
-      dbg(GENERAL_CHANNEL, "Socket %d: dest port %d\n", fd, sockets[fd].dest.port);
+      if(fd >= MAX_NUM_OF_SOCKETS){
+         return;
+      }
+      dbg(GENERAL_CHANNEL, "Socket %d: dest port %d dest addr %d local port %d state %d\n", fd, sockets[fd].dest.port, sockets[fd].dest.addr, sockets[fd].srcPort, sockets[fd].state);
    }
 
    command void Transport.tick(){

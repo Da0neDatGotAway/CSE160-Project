@@ -270,18 +270,21 @@ implementation{
    event void CommandHandler.printDistanceVector(){}
 
    event void CommandHandler.setTestServer(uint8_t listenPort){
-      socket_t fd;
-      if(listenPort >= MAX_NUM_OF_SOCKETS){
-         dbg(GENERAL_CHANNEL, "Test server port %d is outside socket range\n", listenPort);
+      socket_t fd = call Transport.socket();
+      if(fd == SOCKET_INVALID){
+         dbg(GENERAL_CHANNEL, "Test server: descriptor table full\n");
          return;
       }
-      fd = listenPort;
       tempSocket.addr = TOS_NODE_ID;
       tempSocket.port = listenPort;
-      if(call Transport.bind(fd, &tempSocket) == SUCCESS){
-         call Transport.listen(fd, 2);
+      if(call Transport.bind(fd, &tempSocket) == SUCCESS &&
+         call Transport.listen(fd, 2) == SUCCESS){
+         call Consumer.watchListener(fd);
          dbg(GENERAL_CHANNEL, "Test server listening on node %d port %d socket %d\n",
              TOS_NODE_ID, listenPort, fd);
+      }else{
+         dbg(GENERAL_CHANNEL, "Test server: bind/listen failed on port %d\n", listenPort);
+         call Transport.release(fd);
       }
    }
 

@@ -125,6 +125,8 @@ def ping(sim, output):
 
 
 def connect(sim, output):
+    sim.testServer(4, 1)
+    sim.runTime(SETTLE_WAIT)
     sim.connectClient(1, 4, 1)
     sim.runTime(HANDSHAKE_WAIT)
 
@@ -154,18 +156,12 @@ def send_in_segments(sim, text):
         offset += length
 
 
-def get_destination_port(sim, source, socket):
-    GENERAL_LOG.flush()
-    GENERAL_LOG.seek(0, 2)
-    start = GENERAL_LOG.tell()
-    sim.printSocket(source, socket)
-    sim.runTime(1)
-    GENERAL_LOG.flush()
-    GENERAL_LOG.seek(start)
-    log = GENERAL_LOG.read()
-    match = re.search(r"Socket %d: dest port (\d+)" % socket, log)
+def get_destination_port(sim, source, socket, server=4):
+    # Server-side descriptor from the server's ACCEPT line. Accepted sockets keep
+    # the listener's port, so the client's dest port no longer identifies them.
+    match = re.search(r"node=%d fd=(\d+) ACCEPT" % server, read_channel(TRANSPORT_LOG))
     if not match:
-        raise AssertionError("printSocket did not report a destination port on source node %d socket %d" % (source, socket))
+        raise AssertionError("server %d never accepted the connection from node %d" % (server, source))
     return int(match.group(1))
 
 
@@ -295,6 +291,8 @@ def control_loss_scenario(kind):
     ping(sim, output)
     clear_output(output)
 
+    sim.testServer(4, 1)
+    sim.runTime(SETTLE_WAIT)
     sim.connectClient(1, 4, 1)
 
     if kind == "syn":
@@ -318,7 +316,7 @@ def control_loss_scenario(kind):
     sim.runTime(HANDSHAKE_WAIT)
     assert_log(output, "Connecting to 4")
     if kind == "final-ack":
-        assert_log(output, "State changed from SYN_RCVD to ESTABLISHED")
+        assert_log(output, "SYN_RCVD -> ESTABLISHED")
         assert_log(output, "Received ACK")
     else:
         assert_log(output, "resending SYN")

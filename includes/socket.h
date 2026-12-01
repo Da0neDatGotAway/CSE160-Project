@@ -3,6 +3,7 @@
 
 enum{
     MAX_NUM_OF_SOCKETS = 10,
+    EPHEMERAL_PORT_START = 100, // connect() on an unbound socket picks a free port from here up
     ROOT_SOCKET_ADDR = 255,
     ROOT_SOCKET_PORT = 255,
     SOCKET_BUFFER_SIZE = 128,
@@ -90,6 +91,8 @@ typedef struct socket_store_t{
     uint8_t closeState;
 
     // Socket-layer bookkeeping
+    uint8_t srcPort;     // local port: sent as the TCP source port, matched against incoming destination port
+    uint8_t bound;       // srcPort is valid
     uint8_t allocated;   // descriptor handed out by socket()/bind() or created for an incoming SYN
     uint8_t listenerFd;  // listener that owns this incoming connection, or NO_LISTENER
     uint8_t acceptState; // enum accept_state

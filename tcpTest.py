@@ -36,7 +36,9 @@ def main():
     s.routeDMP(1);
     s.runTime(1);
     print("AM I STUPID?")
-    s.connectClient(1, 9, 1);  
+    s.testServer(9, 1);
+    s.runTime(20);
+    s.connectClient(1, 9, 1);
     s.runTime(250);
 
     log_capture.seek(0, 2)
@@ -58,10 +60,11 @@ def main():
     s.runTime(2);
     #s.sendTCP(9, 0, "aloha", 5);
     s.runTime(1000);
-    print("Reading from socket 0 on node 9")
-    s.readTCP(9, 0);
+    # node 9: listener is fd 0, the accepted connection is fd 1
+    print("Reading from socket 1 on node 9")
+    s.readTCP(9, 1);
     s.runTime(20);
-    s.sendTCP(9, 0, "Goodbye my only friend", 22);
+    s.sendTCP(9, 1, "Goodbye my only friend", 22);
     s.runTime(2);
     s.closeTCP(1, 0)
     s.runTime(200);

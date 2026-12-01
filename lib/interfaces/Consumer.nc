@@ -7,6 +7,9 @@ interface Consumer {
     command uint16_t length(socket_t fd);
     command void pauseConsumer(socket_t fd);
     command void resumeConsumer(socket_t fd);
+    // Project 3 test mode: accept connections on this listener and drain them.
+    // Sockets not obtained this way are never read by the Consumer.
+    command void watchListener(socket_t listenFd);
 
     command void tick();
 }

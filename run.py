@@ -64,13 +64,12 @@ def cmdTestClient(sim, clientAddress, serverAddress, srcPort, destPort,
     sim.testClient(clientAddress, serverAddress, srcPort, destPort, transferBytes)
     sim.runTime(1000)
 
-    before = len(read_log(sim._run_log))
-    sim.printSocket(clientAddress, 0)
-    sim.runTime(20)
-    socketLog = read_log(sim._run_log)[before:]
-    socketMatch = re.search(r"Socket 0: dest port (\d+)", socketLog)
+    # The server-side descriptor comes from the server's ACCEPT log line
+    # (accepted sockets keep the listener's port, so the port no longer identifies them).
+    socketMatch = re.search(r"node=%d fd=(\d+) ACCEPT" % serverAddress,
+                            read_log(sim._run_log))
     if not socketMatch:
-        raise AssertionError("printSocket did not report the destination port")
+        raise AssertionError("server %d never accepted the connection" % serverAddress)
     destinationPort = int(socketMatch.group(1))
 
     offered = 0
