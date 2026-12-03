@@ -17,6 +17,9 @@ char ROUTING_CHANNEL[]="routing";
 char TRANSPORT_CHANNEL[]="transport";
 char TRANSPORT_DEBUG_CHANNEL[]="dbgtrans";
 
+// Project 4
+char P4_APP_CHANNEL[]="Project4App";
+
 // Personal Debuggin Channels for some of the additional models implemented.
 char HASHMAP_CHANNEL[]="hashmap";
 #endif

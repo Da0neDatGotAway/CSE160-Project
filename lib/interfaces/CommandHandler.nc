@@ -19,4 +19,8 @@ interface CommandHandler{
    event void testClose(uint8_t serverAddress, uint8_t srcPort, uint8_t destPort);
    event void testPause(uint8_t socket);
    event void testResume(uint8_t socket);
+   event void streamServer(uint8_t port);
+   event void streamClient(uint8_t localPort, uint8_t serverNode, uint8_t serverPort, char tag);
+   event void streamStart(uint8_t localPort, uint8_t holdOpen);
+   event void sockRead(uint8_t fd);
 }

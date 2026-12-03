@@ -34,12 +34,13 @@ implementation{
       }
    }
 
+   //An ACK can only cover bytes still in the send buffer (at most SOCKET_BUFFER_SIZE = 128),
+   //so it is new iff it advances by 1..lastWritten. A signed -128..127 window misread an ACK
+   //for a full 128-byte buffer (+128) as old, and the sender retransmitted forever.
    short isAckNew(socket_t fd, uint8_t ack){
-      short difference = (short)((uint16_t)ack - (uint16_t)sockets[fd].lastAck);
-      if(difference >= 128){
-         difference -= 256;
-      }else if(difference < -128){
-         difference += 256;
+      uint8_t difference = (uint8_t)(ack - sockets[fd].lastAck);
+      if(difference == 0 || difference > sockets[fd].lastWritten){
+         return 0;
       }
       return difference;
    }

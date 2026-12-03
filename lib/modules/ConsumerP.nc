@@ -66,6 +66,13 @@ implementation {
         return j;
     }
 
+    command uint16_t Consumer.available(socket_t fd) {
+        if (fd >= MAX_NUM_OF_SOCKETS) {
+            return 0;
+        }
+        return buffer[fd].buffpos;
+    }
+
     command void Consumer.pauseConsumer(socket_t fd) {
         if (fd < MAX_NUM_OF_SOCKETS) {
             paused[fd] = 1;

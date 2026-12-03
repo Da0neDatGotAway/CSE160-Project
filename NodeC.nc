@@ -63,4 +63,7 @@ implementation {
 
     components ConsumerC;
     Node.Consumer -> ConsumerC;
+
+    components StreamAppC;
+    Node.StreamApp -> StreamAppC;
 }

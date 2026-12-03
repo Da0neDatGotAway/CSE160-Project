@@ -114,6 +114,22 @@ implementation {
         signal CommandHandler.testResume(buff[0]);
         break;
 
+      case CMD_STREAM_SERVER:
+        signal CommandHandler.streamServer(buff[0]);
+        break;
+
+      case CMD_STREAM_CLIENT:
+        signal CommandHandler.streamClient(buff[0], buff[1], buff[2], (char)buff[3]);
+        break;
+
+      case CMD_STREAM_START:
+        signal CommandHandler.streamStart(buff[0], buff[1]);
+        break;
+
+      case CMD_SOCK_READ:
+        signal CommandHandler.sockRead(buff[0]);
+        break;
+
       default:
         dbg(COMMAND_CHANNEL,
             "CMD_ERROR: \"%d\" does not match any known commands.\n", msg->id);

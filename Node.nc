@@ -37,6 +37,7 @@ module Node{
    uses interface Transport;
    uses interface InputBuffer;
    uses interface Consumer;
+   uses interface StreamApp;
 }
 
 implementation{
@@ -304,6 +305,25 @@ implementation{
       call Consumer.resumeConsumer(socket);
    }
 
+   event void CommandHandler.streamServer(uint8_t port){
+      call StreamApp.server(port);
+   }
+
+   event void CommandHandler.streamClient(uint8_t localPort, uint8_t serverNode, uint8_t serverPort, char tag){
+      call StreamApp.client(localPort, serverNode, serverPort, tag);
+   }
+
+   event void CommandHandler.streamStart(uint8_t localPort, uint8_t holdOpen){
+      call StreamApp.start(localPort, holdOpen);
+   }
+
+   //API check: one direct socket read, logging the raw result code
+   event void CommandHandler.sockRead(uint8_t fd){
+      uint8_t buf[7];
+      int16_t r = call Transport.read(fd, buf, sizeof(buf));
+      dbg(P4_APP_CHANNEL, "node=%d fd=%d API read(capacity=7) = %d\n", TOS_NODE_ID, fd, r);
+   }
+
    event void CommandHandler.setAppServer(){}
 
    event void CommandHandler.setAppClient(){}
@@ -319,6 +339,7 @@ implementation{
       call Transport.tick();
       call InputBuffer.tick();
       call Consumer.tick();
-      
+      call StreamApp.tick();
+
    }
 }

@@ -160,6 +160,33 @@ def resumeReceiver(sim, receiverAddress, socket):
     sim.runTime(20)
 
 
+# ---- Project 4 echo application commands ----
+
+def cmdStreamServer(sim, node, port):
+    """Echo server: socket, bind(port), listen; echoes every accepted connection."""
+    sim.streamServer(node, port)
+    sim.runTime(5)
+
+
+def cmdStreamClient(sim, node, localPort, serverNode, serverPort, tag):
+    """Create, bind(localPort) and connect one client; sending waits for cmdStreamStart."""
+    sim.streamClient(node, localPort, serverNode, serverPort, tag)
+    sim.runTime(5)
+
+
+def cmdStreamStart(sim, node, localPort, holdOpen=0):
+    """Release the prepared client. holdOpen=1 keeps it open after its echo is
+    validated; calling start again then sends a short extra message and closes."""
+    sim.streamStart(node, localPort, holdOpen)
+    sim.runTime(5)
+
+
+def cmdSockRead(sim, node, fd):
+    """API check: one Transport.read(fd, 7-byte buffer) on node; logs the result code."""
+    sim.sockRead(node, fd)
+    sim.runTime(5)
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit(

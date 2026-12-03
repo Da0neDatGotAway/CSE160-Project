@@ -24,6 +24,10 @@ class TestSim:
     CMD_TEST_CLOSE=15
     CMD_TEST_PAUSE=16
     CMD_TEST_RESUME=17
+    CMD_STREAM_SERVER=18
+    CMD_STREAM_CLIENT=19
+    CMD_STREAM_START=20
+    CMD_SOCK_READ=21
 
     # CHANNELS - see includes/channels.h
     COMMAND_CHANNEL="command";
@@ -39,6 +43,9 @@ class TestSim:
     # Project 3
     TRANSPORT_CHANNEL="transport";
     DEBUG_TRANSPORT_CHANNEL="dbgtrans"
+
+    # Project 4
+    P4_APP_CHANNEL="Project4App"
 
     # Personal Debuggin Channels for some of the additional models implemented.
     HASHMAP_CHANNEL="hashmap";
@@ -178,6 +185,20 @@ class TestSim:
 
     def closeTCP(self, source, socket):
         self.sendCMD(self.CMD_CLOSE,source,"{0}".format(chr(socket)))
+
+    # Project 4 echo application
+    def streamServer(self, node, port):
+        self.sendCMD(self.CMD_STREAM_SERVER, node, chr(port))
+
+    def streamClient(self, node, localPort, serverNode, serverPort, tag):
+        self.sendCMD(self.CMD_STREAM_CLIENT, node,
+                     chr(localPort) + chr(serverNode) + chr(serverPort) + tag[0])
+
+    def streamStart(self, node, localPort, holdOpen=0):
+        self.sendCMD(self.CMD_STREAM_START, node, chr(localPort) + chr(holdOpen))
+
+    def sockRead(self, node, fd):
+        self.sendCMD(self.CMD_SOCK_READ, node, chr(fd))
 
 def main():
     s = TestSim();
