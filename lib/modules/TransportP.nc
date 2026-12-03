@@ -605,7 +605,20 @@ implementation{
     * @return socket_t - returns SUCCESS if you are able to attempt
     *    a closure with the fd passed, else return FAIL.
     */
+   //Graceful close request. Outgoing data is still delivered first (CLOSE waits for lastWritten == 0).
+   //If the peer already closed, keep its close state; we just record that the app is done.
+   void startClose(socket_t fd){
+      sockets[fd].appClosed = 1;
+      if(sockets[fd].closeState == NO_CLOSE){
+         sockets[fd].closeState = LOCAL_CLOSE;
+         if(sockets[fd].state == ESTABLISHED && canSendClose(fd)){
+            informClose(fd);
+         }
+      }
+   }
+
    command int8_t Transport.close(socket_t fd) {
+      uint8_t s;
       if(fd >= MAX_NUM_OF_SOCKETS || !sockets[fd].allocated){
          return SOCK_EBADF;
       }
@@ -614,11 +627,22 @@ implementation{
          call Transport.release(fd);
          return SOCK_OK;
       }
-      sockets[fd].closeState = LOCAL_CLOSE;
-      if(canSendClose(fd)){
-         informClose(fd);
+      //Listener: stop accepting. Accepted sockets stay open; connections nobody
+      //accepted yet can never be accepted now, so close those gracefully.
+      if(sockets[fd].state == LISTEN){
+         for(s = 0; s < MAX_NUM_OF_SOCKETS; s++){
+            if(s != fd && sockets[s].allocated && sockets[s].listenerFd == fd){
+               sockets[s].listenerFd = NO_LISTENER;
+               if(sockets[s].acceptState == ACC_HANDSHAKING || sockets[s].acceptState == ACC_READY){
+                  sockets[s].acceptState = ACC_ACCEPTED; //no longer acceptable
+                  startClose(s);
+               }
+            }
+         }
+         call Transport.release(fd);
+         return SOCK_OK;
       }
-
+      startClose(fd);
       return SOCK_OK;
    }
 
@@ -651,12 +675,13 @@ implementation{
       sockets[fd].srcPort = 0;
       sockets[fd].bound = 0;
       sockets[fd].failed = 0;
+      sockets[fd].appClosed = 0;
       sockets[fd].allocated = 0;
       sockets[fd].listenerFd = NO_LISTENER;
       sockets[fd].acceptState = ACC_NONE;
       sockets[fd].backlog = 0;
 
-      dbg(TRANSPORT_CHANNEL, "Released socket %d\n", fd);
+      dbg(TRANSPORT_CHANNEL, "node=%d fd=%d CLOSED (Released socket %d)\n", TOS_NODE_ID, fd, fd);
 
       return SUCCESS;
    }
@@ -698,6 +723,9 @@ implementation{
       if(sockets[fd].failed){
          return SOCK_ST_FAILED;
       }
+      if(sockets[fd].appClosed){
+         return SOCK_ST_CLOSING;
+      }
       if(sockets[fd].state == SYN_SENT || sockets[fd].state == SYN_RCVD){
          return SOCK_ST_CONNECTING;
       }
@@ -720,8 +748,12 @@ implementation{
             if (sockets[i].failedAttempts > SOCKET_MAX_ATTEMPTS){
                //Keep the descriptor so the app sees FAILED; close() frees it
                dbg(TRANSPORT_CHANNEL, "node=%d fd=%d CONNECT_FAILED remote=%d:%d\n", TOS_NODE_ID, i, sockets[i].dest.addr, sockets[i].dest.port);
-               sockets[i].state = CLOSED;
-               sockets[i].failed = 1;
+               if(sockets[i].appClosed){
+                  call Transport.release(i); //app already gave up on it
+               }else{
+                  sockets[i].state = CLOSED;
+                  sockets[i].failed = 1;
+               }
             } else
             if(call LocalTime.get() - sockets[i].lastRecievedTime > SOCKET_RESEND){
                dbg(TRANSPORT_CHANNEL, "No response from %d on port %d, resending SYN\n", sockets[i].dest.addr, sockets[i].dest.port);
@@ -748,15 +780,19 @@ implementation{
                //Closing since we don't use sates because :(
                j = call LocalTime.get();
 
+               //Only release once the app has called close(): until then unread
+               //incoming data stays readable (and read() reports EOF when it's drained)
                if(sockets[i].closeState == AWAIT_CLOSE){
-                  if(j - sockets[i].lastRecievedTime > SOCKET_RESEND*4){
+                  if(sockets[i].appClosed && j - sockets[i].lastRecievedTime > SOCKET_RESEND*4){
                      call Transport.release(i);
                   }
                }else{
                   if (sockets[i].failedAttempts > SOCKET_MAX_ATTEMPTS){
-                     dbg(TRANSPORT_CHANNEL, "No response from %d on port %d, closing socket\n", sockets[i].dest.addr, sockets[i].dest.port);
-                     call Transport.release(i);
-                  } else 
+                     if(sockets[i].appClosed){
+                        dbg(TRANSPORT_CHANNEL, "No response from %d on port %d, closing socket\n", sockets[i].dest.addr, sockets[i].dest.port);
+                        call Transport.release(i);
+                     }
+                  } else
                   if(j - sockets[i].lastRecievedTime > SOCKET_RESEND) {
                      dbg(TRANSPORT_CHANNEL, "No response from %d on port %d, retrying CLOSE\n", sockets[i].dest.addr, sockets[i].dest.port);
                      informClose(i);

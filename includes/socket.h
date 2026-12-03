@@ -36,6 +36,7 @@ enum{
     SOCK_ST_CONNECTING  = 1,
     SOCK_ST_ESTABLISHED = 2,
     SOCK_ST_FAILED      = 3,
+    SOCK_ST_CLOSING     = 4, // close() called; becomes EBADF once cleanup finishes
 };
 
 // Socket-layer acceptance bookkeeping, separate from transport state.
@@ -112,6 +113,7 @@ typedef struct socket_store_t{
     uint8_t srcPort;     // local port: sent as the TCP source port, matched against incoming destination port
     uint8_t bound;       // srcPort is valid
     uint8_t failed;      // connect gave up; fd kept so the app can see it, freed by close()
+    uint8_t appClosed;   // app called close(); only then may the transport release the slot
     uint8_t allocated;   // descriptor handed out by socket()/bind() or created for an incoming SYN
     uint8_t listenerFd;  // listener that owns this incoming connection, or NO_LISTENER
     uint8_t acceptState; // enum accept_state

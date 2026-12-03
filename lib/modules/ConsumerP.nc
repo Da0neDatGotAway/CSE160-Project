@@ -91,8 +91,19 @@ implementation {
                 continue;
             }
             r = call Transport.read(i, (uint8_t*)&(buffer[i].buffer[buffer[i].buffpos]), BUFFER_SIZE - buffer[i].buffpos);
-            if (r <= 0) {
-                continue; // would-block, EOF, or error: nothing to add
+            if (r == 0) {
+                // EOF (capacity > 0 here): peer closed and everything is read. Close our side
+                // so the transport can free the slot; already-read bytes stay in buffer[i].
+                dbg(GENERAL_CHANNEL, "EOF on socket %d, closing\n", i);
+                call Transport.close(i);
+                owned[i] = 0;
+                continue;
+            }
+            if (r < 0) {
+                if (r != SOCK_EWOULDBLOCK) {
+                    owned[i] = 0; // socket gone or failed: stop polling it
+                }
+                continue;
             }
             j = (uint32_t)r;
             buffer[i].buffpos += j;
