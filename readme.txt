@@ -207,3 +207,14 @@ Creating noise model for  4
 ('Adding Channel', 'dbgtrans')
 Running command
 PASS cleanup: unreachable peer retry, failure report, socket release
+
+
+
+Project 4: For our results convention, we use integers, where a value of 0 or greater is a success (actual value depends on function) and a value less than zero is an error, which are given in socket.h
+
+The signatures for the socket interface are all in transportp.nc
+
+For our capacities, we have ten max sockets, which is also used by our connection records and max connections we accept. The packet payload is 13 bytes, after subtracting the TCP header which is 7 bytes. When capacity runs out, no more sockets are given out, syns are no longer accepted, and existing connections are never overwritten.
+
+The topology we use is star.topo, which is the exact topo we were given. We use runtime(100) to allow for neighbor discovery, then uses a transfer wait of 4000 for all transfers. The command sequence is simply running streamTest.py, while changing the command variables which can be found at the bottom of the file. As for results, all tests pass as expected.
+
